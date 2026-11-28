@@ -1,0 +1,12 @@
+instrument_id,loop_id,equipment_id,variable,design_min,design_max,unit
+TE-401A,401,E-101A,temperature,0,280,degC
+TE-401B,401,E-101B,temperature,0,280,degC
+TE-402A,402,E-101A,temperature,0,280,degC
+TE-402B,402,E-101B,temperature,0,280,degC
+TE-403A,403,E-101A,temperature,0,280,degC
+PI-201A,201,P-201A,pressure,0,18,barg
+PI-201B,201,P-201B,pressure,0,18,barg
+FI-301,301,FCV-301,flow,0,500,m3/h
+LI-501,501,V-401,level,0,100,%
+AMP-201A,201,P-201A,current,0,120,A
+AMP-201B,201,P-201B,current,0,120,A

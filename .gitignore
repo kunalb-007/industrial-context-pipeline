@@ -10,4 +10,6 @@ checkpoints.db
 faiss_index/
 logs/
 
+.idea
+
 .streamlit/secrets.toml

@@ -1,0 +1,82 @@
+[
+  {
+    "floc": "CDU-1-PH-001",
+    "equipment_id": "E-101A",
+    "description": "Shell & Tube Heat Exch - Crude Preheat Train A",
+    "equipment_class": "HEAT_EXCHANGER",
+    "criticality": "A",
+    "design_temp_c": 280,
+    "design_pressure_barg": 25.0,
+    "operating_fluid": "crude_oil"
+  },
+  {
+    "floc": "CDU-1-PH-002",
+    "equipment_id": "E-101B",
+    "description": "Shell & Tube HX Crude Preheat Train B (Standby)",
+    "equipment_class": "HEAT_EXCHANGER",
+    "criticality": null,
+    "design_temp_c": 280,
+    "design_pressure_barg": 25.0,
+    "operating_fluid": "crude_oil"
+  },
+  {
+    "floc": "CDU-1-PH-010",
+    "equipment_id": "P-201A",
+    "description": "Centrifugal Charge Pump - Crude Feed",
+    "equipment_class": "CENTRIFUGAL_PUMP",
+    "criticality": "A",
+    "design_temp_c": 120,
+    "design_pressure_barg": 18.0,
+    "operating_fluid": "crude_oil"
+  },
+  {
+    "floc": "CDU-1-PH-011",
+    "equipment_id": "P-201B",
+    "description": "Crude Feed Pump Standby",
+    "equipment_class": "CENTRIFUGAL_PUMP",
+    "criticality": "A",
+    "design_temp_c": 120,
+    "design_pressure_barg": 18.0,
+    "operating_fluid": "crude_oil"
+  },
+  {
+    "floc": "CDU-1-PH-020",
+    "equipment_id": "FCV-301",
+    "description": "Flow Control Valve - Crude Feed to E-101",
+    "equipment_class": "CONTROL_VALVE",
+    "criticality": "B",
+    "design_temp_c": 150,
+    "design_pressure_barg": 20.0,
+    "operating_fluid": "crude_oil"
+  },
+  {
+    "floc": "CDU-1-PH-030",
+    "equipment_id": "V-401",
+    "description": "Crude Feed Surge Drum",
+    "equipment_class": "PRESSURE_VESSEL",
+    "criticality": "A",
+    "design_temp_c": 100,
+    "design_pressure_barg": 10.0,
+    "operating_fluid": "crude_oil"
+  },
+  {
+    "floc": "CDU-1-PH-031",
+    "equipment_id": "PSV-401",
+    "description": "Pressure Safety Valve - Crude Surge Drum",
+    "equipment_class": "SAFETY_VALVE",
+    "criticality": "A",
+    "design_temp_c": 100,
+    "design_pressure_barg": 12.0,
+    "operating_fluid": "crude_oil"
+  },
+  {
+    "floc": "CDU-1-PH-040",
+    "equipment_id": "LV-501",
+    "description": "Level Control Valve - Surge Drum Outlet",
+    "equipment_class": "CONTROL_VALVE",
+    "criticality": "B",
+    "design_temp_c": 100,
+    "design_pressure_barg": 10.0,
+    "operating_fluid": "crude_oil"
+  }
+]
