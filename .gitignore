@@ -1,0 +1,13 @@
+
+venv/
+__pycache__/
+*.pyc
+
+.env
+checkpoints.db
+*.db
+
+faiss_index/
+logs/
+
+.streamlit/secrets.toml
