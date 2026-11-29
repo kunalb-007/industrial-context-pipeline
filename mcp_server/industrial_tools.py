@@ -16,22 +16,6 @@ mcp = FastMCP("industrial-tools")
 # Lookup tables  (module-level constants — never mutated)
 # ─────────────────────────────────────────────────────────────────────────────
 
-# Instrument type code → measured variable name
-VARIABLE_MAP: dict[str, str] = {
-    "TI":  "temperature",
-    "TE":  "temperature",
-    "PI":  "pressure",
-    "PT":  "pressure",
-    "FI":  "flow",
-    "FT":  "flow",
-    "FIC": "flow",
-    "LI":  "level",
-    "LT":  "level",
-    "LIC": "level",
-    "AMP": "current",
-    "POS": "position",
-}
-
 # Measured variable → set of physically valid units
 COMPATIBLE_UNITS: dict[str, set[str]] = {
     "temperature": {"degC", "degF", "K"},
@@ -43,48 +27,54 @@ COMPATIBLE_UNITS: dict[str, set[str]] = {
     "state":       {"bool", "0/1"},
 }
 
-# Tag suffixes that indicate a setpoint or feedback (not a live process value)
-# These are structurally ambiguous — route to SME regardless of everything else
-_REVIEW_SUFFIXES: set[str] = {"SP", "FB", "DO", "AO"}
+# ─────────────────────────────────────────────────────────────────────────────
+# Task 7 — parse_tag_metadata
+# ─────────────────────────────────────────────────────────────────────────────
+# ── Regex patterns ────────────────────────────────────────────────────────────
 
-# Two regex patterns tried in order:
-# Pattern 1 — ISA-5.1 style:   "101_TI_401A.PV"
-#   Group 1: unit prefix  (101)
-#   Group 2: type code    (TI)
-#   Group 3: loop number  (401)
-#   Group 4: train suffix (A | B | "")
-#   Group 5: tag suffix   (PV | SP | FB | DI | ...)
+# Pattern 1 — Full ISA-5.1:  "101_TI_401A.PV"
 _ISA = re.compile(
     r"^(\d+)_([A-Z]+)_(\d+)([AB]?)\.(PV|SP|FB|DI|DO|AO|AI)$"
 )
 
 # Pattern 2 — Site convention:  "P201A_AMP.PV", "FCV301_POS_FB.PV"
-#   Group 1: equipment fragment  (P201A | FCV301)
-#   Group 2: type fragment       (AMP | POS_FB)
-#   Group 3: tag suffix          (PV | SP | FB | ...)
 _SITE = re.compile(
     r"^([A-Z]+-?\d+[AB]?)_([A-Z][A-Z0-9_]*)\.(PV|SP|FB|DI|DO|AO|AI)$"
 )
 
-# Regex to pull a trailing A/B train letter from an equipment fragment
+# Pattern 3 (NEW) — Bare ISA, no unit prefix:  "TI_401_OUT.PV", "PI_201_SU.PV"
+#   Group 1: type code  (TI, PI, FI, LI, LIC ...)
+#   Group 2: loop number (401, 201 ...)
+#   Group 3: suffix word (OUT, SU, TOT — non-standard)
+#   Group 4: tag suffix  (PV, SP ...)
+_BARE_ISA = re.compile(
+    r"^([A-Z]+)_(\d+)_([A-Z0-9]+)\.(PV|SP|FB|DI|DO|AO|AI)$"
+)
+
 _TRAIN = re.compile(r"([AB])$")
+_REVIEW_SUFFIXES: set[str] = {"SP", "DO", "AO"}
 
+# Loops that appear on BOTH A and B train equipment in the instrument index.
+# A tag with one of these loop numbers and no train suffix is genuinely ambiguous.
+# A tag with an unknown loop number (e.g. 999) is not ambiguous — it's just unknown.
+_AB_TRAIN_LOOPS: set[str] = {"401", "402", "403", "201"}
 
-# ─────────────────────────────────────────────────────────────────────────────
-# Task 7 — parse_tag_metadata
-# ─────────────────────────────────────────────────────────────────────────────
+VARIABLE_MAP: dict[str, str] = {
+    "TI":  "temperature", "TE": "temperature",
+    "PI":  "pressure",    "PT": "pressure",
+    "FI":  "flow",        "FT": "flow",   "FIC": "flow",
+    "LI":  "level",       "LT": "level",  "LIC": "level",
+    "AMP": "current",
+    "POS": "position",
+}
+
 
 def _parse_tag_metadata_impl(tag_name: str) -> dict:
     """
     Extract structured metadata from a raw PI tag name.
-
-    Tries ISA-5.1 pattern first, then site convention pattern.
-    Returns AMBIGUOUS when:
-      - Train suffix absent from an ISA tag (could be A or B train)
-      - Tag suffix indicates setpoint / feedback (SP, FB, DO, AO)
-      - Type code is not in VARIABLE_MAP (instrument class unclear)
-    Returns UNKNOWN when neither pattern matches at all.
-    Never calls an LLM. Never guesses equipment names.
+    Returns AMBIGUOUS for genuinely ambiguous tags (known A/B loops, SP suffix).
+    Returns PARSED for unrecognised loop numbers — UNIT_MISMATCH catches bad tags.
+    Returns UNKNOWN only when no pattern matches at all.
     """
     result: dict = {
         "raw_tag":               tag_name,
@@ -98,7 +88,7 @@ def _parse_tag_metadata_impl(tag_name: str) -> dict:
         "requires_review":       True,
     }
 
-    # ── Try ISA-5.1 pattern ──────────────────────────────────────────────
+    # ── Pattern 1: Full ISA-5.1 ──────────────────────────────────────────
     m = _ISA.match(tag_name)
     if m:
         _, type_code, loop_num, train, suffix = m.groups()
@@ -109,39 +99,37 @@ def _parse_tag_metadata_impl(tag_name: str) -> dict:
         result["tag_suffix"]           = suffix
         result["detected_variable"]    = VARIABLE_MAP.get(type_code)
 
-        # Setpoint / feedback suffix → ambiguous instrument class
-        if suffix in _REVIEW_SUFFIXES and suffix != "FB":
+        if suffix in _REVIEW_SUFFIXES:
             result["parser_status"]     = "AMBIGUOUS"
             result["parser_confidence"] = 0.60
             result["requires_review"]   = True
             return result
 
-        # Unknown instrument type code
         if result["detected_variable"] is None:
             result["parser_status"]     = "AMBIGUOUS"
             result["parser_confidence"] = 0.50
             result["requires_review"]   = True
             return result
 
-        # ISA tag but no A/B train suffix — could map to either train
-        if not train:
+        # KEY FIX: only flag AMBIGUOUS for missing train on known A/B loops.
+        # 101_TI_999.PV has loop 999 (not in _AB_TRAIN_LOOPS) → PARSED.
+        # TI_401_OUT.PV has loop 401 (in _AB_TRAIN_LOOPS) → caught by Pattern 3.
+        if not train and loop_num in _AB_TRAIN_LOOPS:
             result["parser_status"]     = "AMBIGUOUS"
             result["parser_confidence"] = 0.65
             result["requires_review"]   = True
             return result
 
-        # Clean ISA parse — high confidence
+        # Clean parse — unknown loop or train suffix present
         result["parser_status"]     = "PARSED"
         result["parser_confidence"] = 0.95
         result["requires_review"]   = False
         return result
 
-    # ── Try site convention pattern ──────────────────────────────────────
+    # ── Pattern 2: Site convention ───────────────────────────────────────
     m = _SITE.match(tag_name)
     if m:
         equip_part, type_part, suffix = m.groups()
-
-        # Type code is the first segment before any underscore in the type fragment
         type_code = type_part.split("_")[0]
         variable  = VARIABLE_MAP.get(type_code)
         train_m   = _TRAIN.search(equip_part.replace("-", ""))
@@ -152,7 +140,7 @@ def _parse_tag_metadata_impl(tag_name: str) -> dict:
         result["detected_variable"]    = variable
         result["train_suffix"]         = train
 
-        if suffix in _REVIEW_SUFFIXES and suffix != "FB":
+        if suffix in _REVIEW_SUFFIXES:
             result["parser_status"]     = "AMBIGUOUS"
             result["parser_confidence"] = 0.60
             result["requires_review"]   = True
@@ -164,14 +152,46 @@ def _parse_tag_metadata_impl(tag_name: str) -> dict:
             result["requires_review"]   = True
             return result
 
-        # Site convention parse — slightly lower confidence than ISA
         result["parser_status"]     = "PARSED"
         result["parser_confidence"] = 0.80
         result["requires_review"]   = False
         return result
 
-    # ── Neither pattern matched ──────────────────────────────────────────
-    # result already holds UNKNOWN / requires_review=True defaults
+    # ── Pattern 3 (NEW): Bare ISA, no unit prefix ────────────────────────
+    # Catches: TI_401_OUT.PV, PI_201_SU.PV, FI_301_TOT.PV, LIC_501_SP.PV
+    m = _BARE_ISA.match(tag_name)
+    if m:
+        type_code, loop_num, _extra_word, suffix = m.groups()
+        variable = VARIABLE_MAP.get(type_code)
+
+        result["instrument_type_code"] = type_code
+        result["loop_number"]          = loop_num
+        result["train_suffix"]         = None   # no train determinable from bare pattern
+        result["tag_suffix"]           = suffix
+        result["detected_variable"]    = variable
+
+        # SP suffix → setpoint ambiguity
+        if suffix in _REVIEW_SUFFIXES:
+            result["parser_status"]     = "AMBIGUOUS"
+            result["parser_confidence"] = 0.60
+            result["requires_review"]   = True
+            return result
+
+        # Bare pattern with no train suffix on a known A/B loop → AMBIGUOUS
+        # This is the main case: TI_401_OUT.PV → loop 401 → AMBIGUOUS
+        if loop_num in _AB_TRAIN_LOOPS:
+            result["parser_status"]     = "AMBIGUOUS"
+            result["parser_confidence"] = 0.60
+            result["requires_review"]   = True
+            return result
+
+        # Bare pattern, unknown loop → AMBIGUOUS (non-standard format)
+        result["parser_status"]     = "AMBIGUOUS"
+        result["parser_confidence"] = 0.55
+        result["requires_review"]   = True
+        return result
+
+    # ── No pattern matched ───────────────────────────────────────────────
     return result
 
 
