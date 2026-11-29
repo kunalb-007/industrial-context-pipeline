@@ -1,6 +1,4 @@
 """
-ingestion/datasheet_parser.py
-
 Parses equipment_datasheets.pdf into row-level chunks for the RAG retriever.
 Uses pdfplumber (replaces pymupdf4llm).
 

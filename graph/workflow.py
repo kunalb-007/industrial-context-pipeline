@@ -1,6 +1,4 @@
 """
-graph/workflow.py
-
 Assembles the LangGraph StateGraph for the Industrial Context Pipeline.
 
 Graph topology:
@@ -26,33 +24,6 @@ uses state.sme_decision is None to tell the paths apart.
 Checkpointer:
     SqliteSaver — required for interrupt/resume. Persists thread state to
     checkpoints.db so the SME queue survives a Streamlit rerun.
-
-Usage:
-    from graph.workflow import build_graph
-
-    compiled, base_config = build_graph(
-        mcp_tools=tools,
-        sap_index=sap_index,
-        retriever=retriever,
-        instrument_index=instrument_index,
-        neo4j_writer=writer,
-    )
-
-    # Run one tag
-    thread_config = {**base_config, "configurable": {
-        **base_config["configurable"],
-        "thread_id": "tag_101_ti_401a_pv",
-    }}
-    async for event in compiled.astream(initial_state, thread_config):
-        ...
-
-    # Resume an interrupted tag
-    from langgraph.types import Command
-    async for event in compiled.astream(
-        Command(resume={"decision": "approve", "notes": "confirmed"}),
-        thread_config,
-    ):
-        ...
 """
 
 from __future__ import annotations

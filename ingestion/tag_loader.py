@@ -1,6 +1,4 @@
 """
-ingestion/tag_loader.py
-
 Loads pi_tags.csv and historian_samples.csv, joins them on tag_name,
 and returns a list of dicts — one per tag — with all fields from both files.
 

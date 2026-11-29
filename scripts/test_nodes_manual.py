@@ -1,6 +1,4 @@
 """
-scripts/test_nodes_manual.py
-
 Manual node test — Phase 3A exit gate (Task 4).
 
 Calls retrieve_candidates → verify_engineering directly on 3 tags:
@@ -104,9 +102,9 @@ async def run_tests() -> None:
         }
     }
 
-    print(f"\n{'='*65}")
-    print("Phase 3A — Manual Node Tests (3 tags)")
-    print(f"{'='*65}\n")
+    # print(f"\n{'='*65}")
+    # print("Phase 3A — Manual Node Tests (3 tags)")
+    # print(f"{'='*65}\n")
 
     all_passed = True
 
@@ -182,18 +180,18 @@ async def run_tests() -> None:
         print(f"  → {status}\n")
 
     # ── Summary ───────────────────────────────────────────────────────
-    print(f"{'='*65}")
-    if all_passed:
-        print("ALL 3 NODE TESTS PASSED ✅")
-        print("Phase 3A exit gate cleared. Proceed to Phase 3B.")
-    else:
-        print("ONE OR MORE TESTS FAILED ✗")
-        print("Fix nodes before Phase 3B. Common causes:")
-        print("  - Confidence penalty keys don't prefix-match flag strings")
-        print("  - Instrument index loop_id type mismatch (int vs str)")
-        print("  - OpenRouter embedding call failed — check API key + privacy setting")
-        print("  - MCP tool ainvoke() not wired through mcp_server/__init__.py")
-    print(f"{'='*65}")
+    # print(f"{'='*65}")
+    # if all_passed:
+    #     print("ALL 3 NODE TESTS PASSED ✅")
+    #     print("Phase 3A exit gate cleared. Proceed to Phase 3B.")
+    # else:
+    #     print("ONE OR MORE TESTS FAILED ✗")
+    #     print("Fix nodes before Phase 3B. Common causes:")
+    #     print("  - Confidence penalty keys don't prefix-match flag strings")
+    #     print("  - Instrument index loop_id type mismatch (int vs str)")
+    #     print("  - OpenRouter embedding call failed — check API key + privacy setting")
+    #     print("  - MCP tool ainvoke() not wired through mcp_server/__init__.py")
+    # print(f"{'='*65}")
 
     if not all_passed:
         sys.exit(1)

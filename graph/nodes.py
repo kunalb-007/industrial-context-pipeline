@@ -1,6 +1,4 @@
 """
-graph/nodes.py
-
 The four LangGraph node functions for the Industrial Context Pipeline.
 
 Phase 3A contains:
@@ -270,7 +268,11 @@ async def verify_engineering(state, config: RunnableConfig):
 
     # ── Tool 3: check_telemetry_quality ──────────────────────────────────
     telemetry_result: dict | None = None
-    if state.telemetry_mean is not None and state.telemetry_std is not None:
+    tag_suffix = (state.parse_result or {}).get("tag_suffix", "")
+    is_digital = tag_suffix in {"DI", "DO", "AI", "AO"}   # discrete/digital signals
+    if (state.telemetry_mean is not None
+            and state.telemetry_std is not None
+            and not is_digital):
         inst_min, inst_max = _get_instrument_limits(
             instrument_index,
             parse_result.get("loop_number"),

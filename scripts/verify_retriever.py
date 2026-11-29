@@ -1,6 +1,4 @@
 """
-scripts/verify_retriever.py
-
 10 manual retrieval tests against equipment_datasheets.pdf.
 Gate: at least 8/10 must return the correct chunk as top-1.
 
@@ -159,14 +157,14 @@ if __name__ == "__main__":
 
     if passed < 8:
         print("GATE FAILED — do not proceed to Phase 2B.")
-        print("Debug checklist:")
-        print("  1. Inspect chunks: python ingestion/datasheet_parser.py")
-        print("     → Are all 8 equipment IDs present as individual chunks?")
-        print("     → Are pages 1, 2, and 3 all represented?")
-        print("  2. If chunks look wrong, the PDF table format isn't producing")
-        print("     pipe rows. See the Fallback Parser section in phase2A_rag_retriever.md")
-        print("  3. If chunks look right but retrieval fails, check that")
-        print("     equipment IDs appear verbatim in chunk text (not inside words).")
+        # print("Debug checklist:")
+        # print("  1. Inspect chunks: python ingestion/datasheet_parser.py")
+        # print("     → Are all 8 equipment IDs present as individual chunks?")
+        # print("     → Are pages 1, 2, and 3 all represented?")
+        # print("  2. If chunks look wrong, the PDF table format isn't producing")
+        # print("     pipe rows. See the Fallback Parser section in phase2A_rag_retriever.md")
+        # print("  3. If chunks look right but retrieval fails, check that")
+        # print("     equipment IDs appear verbatim in chunk text (not inside words).")
         sys.exit(1)
     else:
         print("Gate passed. Proceed to Phase 2B.")

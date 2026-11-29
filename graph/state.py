@@ -1,6 +1,4 @@
 """
-graph/state.py
-
 Pydantic state schema for the Industrial Context Pipeline.
 
 PipelineState flows through every LangGraph node unchanged except for

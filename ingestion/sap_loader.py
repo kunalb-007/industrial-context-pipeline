@@ -1,6 +1,4 @@
 """
-ingestion/sap_loader.py
-
 Loads sap_assets.json into a dict keyed by equipment_id for O(1) lookup.
 Also provides a fuzzy description matcher (difflib, no LLM) used as a
 fallback in Node 1 when neither the instrument index nor RAG produces

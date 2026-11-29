@@ -1,6 +1,4 @@
 """
-scripts/test_neo4j_idempotency.py
-
 Idempotency test for Neo4jWriter.
 Writes 5 test mappings, then writes them again, then checks:
   1. Node count did not increase
@@ -177,14 +175,14 @@ async def run_test() -> None:
     print(f"    After:  {ts_after}")
 
     all_pass = check1 and check2 and check3
-    print("\n" + "=" * 60)
-    if all_pass:
-        print("ALL CHECKS PASSED — Neo4j writer is idempotent. ✅")
-        print("Proceed to Phase 3.")
-    else:
-        print("ONE OR MORE CHECKS FAILED ✗")
-        print("Debug: check that _MERGE_MAPPING uses MERGE (not CREATE) on all nodes.")
-    print("=" * 60)
+    # print("\n" + "=" * 60)
+    # if all_pass:
+    #     print("ALL CHECKS PASSED — Neo4j writer is idempotent. ✅")
+    #     print("Proceed to Phase 3.")
+    # else:
+    #     print("ONE OR MORE CHECKS FAILED ✗")
+    #     print("Debug: check that _MERGE_MAPPING uses MERGE (not CREATE) on all nodes.")
+    # print("=" * 60)
 
     await writer.close()
 

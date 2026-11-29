@@ -3,148 +3,175 @@ rag/hybrid_retriever.py
 
 Hybrid BM25 + FAISS retriever with Reciprocal Rank Fusion (RRF).
 
-Why hybrid (not pure vector):
-  E-101A and E-101B are semantically identical to an embedding model —
-  both are "heat exchanger crude preheat". BM25 exact-token match on
-  the identifier breaks the tie. RRF fuses both rankings without
-  needing a tuned weighting coefficient.
-
-Index is built once at startup and held in memory (~10 MB for 30 chunks
-at 2048 dimensions). No persistence needed for a 25-tag demo.
+Key change from original:
+  - Embeddings are cached to disk (.npy file) so the OpenRouter API
+    is called only once per unique PDF, not on every Streamlit rerun.
+  - Batch embedding is split into chunks of EMBED_BATCH_SIZE to stay
+    within OpenRouter free-tier rate limits.
+  - Exponential backoff on 429 responses.
 """
 
+import hashlib
 import os
-import numpy as np
+import time
+from pathlib import Path
+
 import faiss
+import numpy as np
 import requests
 from rank_bm25 import BM25Okapi
 from dotenv import load_dotenv
 
 load_dotenv()
 
-_OPENROUTER_KEY   = os.environ["OPENROUTER_API_KEY"]
-_EMBED_MODEL      = os.getenv("OPENROUTER_EMBED_MODEL", "nvidia/nemotron-3.5-embed-1b:free")
-_EMBED_DIM        = 2048   # Nemotron-3.5-Embed-1B output dimension
-_EMBED_URL        = "https://openrouter.ai/api/v1/embeddings"
-_RRF_K            = 60     # standard RRF constant; no need to tune
+_OPENROUTER_KEY  = os.environ["OPENROUTER_API_KEY"]
+_EMBED_MODEL     = os.getenv("OPENROUTER_EMBED_MODEL",
+                             "nvidia/nemotron-3.5-embed-1b:free")
+_EMBED_DIM       = 2048
+_EMBED_URL       = "https://openrouter.ai/api/v1/embeddings"
+_RRF_K           = 60
+
+# Split embed calls into batches this large to avoid 429s on free tier.
+# 20 is conservative — increase to 50 if your account allows it.
+EMBED_BATCH_SIZE = 10
+
+# Retry settings for 429 / transient errors
+_MAX_RETRIES     = 5
+_RETRY_BASE_SECS = 2.0   # exponential backoff base
+
+
+def _embed_batch(texts: list[str]) -> np.ndarray:
+    """
+    Embed one batch of texts with retry on 429.
+    Returns float32 array of shape (len(texts), _EMBED_DIM), L2-normalised.
+    """
+    for attempt in range(_MAX_RETRIES):
+        resp = requests.post(
+            _EMBED_URL,
+            headers={
+                "Authorization": f"Bearer {_OPENROUTER_KEY}",
+                "Content-Type":  "application/json",
+            },
+            json={"model": _EMBED_MODEL, "input": texts},
+            timeout=90,
+        )
+
+        if resp.status_code == 429:
+            wait = _RETRY_BASE_SECS * (2 ** attempt)
+            print(f"[retriever] 429 rate limit — waiting {wait:.0f}s "
+                  f"(attempt {attempt+1}/{_MAX_RETRIES})")
+            time.sleep(wait)
+            continue
+
+        if resp.status_code == 404:
+            raise RuntimeError(
+                "OpenRouter 404 for the embedding model. "
+                "Go to openrouter.ai → Settings → Privacy and allow "
+                "providers to train on prompts."
+            )
+
+        resp.raise_for_status()
+
+        data = resp.json()["data"]
+        data.sort(key=lambda x: x["index"])
+        vectors = np.array([d["embedding"] for d in data], dtype=np.float32)
+        norms = np.linalg.norm(vectors, axis=1, keepdims=True)
+        norms = np.where(norms == 0, 1.0, norms)
+        return vectors / norms
+
+    raise RuntimeError(
+        f"OpenRouter embedding failed after {_MAX_RETRIES} retries (all 429). "
+        "Wait a minute and try again, or reduce EMBED_BATCH_SIZE in hybrid_retriever.py."
+    )
 
 
 def _embed(texts: list[str]) -> np.ndarray:
     """
-    Fetch embeddings from OpenRouter in a single batch call.
-    Returns float32 array of shape (len(texts), _EMBED_DIM), L2-normalised.
-
-    One network call regardless of batch size — keep chunks small enough
-    that the whole PDF fits in one request (~30 chunks is fine).
+    Embed all texts in batches of EMBED_BATCH_SIZE.
+    Prints progress so you can see it working during the initial build.
     """
     if not texts:
         return np.zeros((0, _EMBED_DIM), dtype=np.float32)
 
-    resp = requests.post(
-        _EMBED_URL,
-        headers={
-            "Authorization": f"Bearer {_OPENROUTER_KEY}",
-            "Content-Type": "application/json",
-        },
-        json={"model": _EMBED_MODEL, "input": texts},
-        timeout=60,
-    )
+    all_vecs: list[np.ndarray] = []
+    for start in range(0, len(texts), EMBED_BATCH_SIZE):
+        batch = texts[start: start + EMBED_BATCH_SIZE]
+        end   = min(start + EMBED_BATCH_SIZE, len(texts))
+        print(f"[retriever] Embedding chunks {start+1}–{end} of {len(texts)}...")
+        vecs = _embed_batch(batch)
+        all_vecs.append(vecs)
+        # Brief pause between batches to stay under rate limit
+        if end < len(texts):
+            time.sleep(1.0)
 
-    # Surface the error clearly — a 404 usually means OpenRouter privacy
-    # settings are blocking the free model. See Pre-Build Step 8.
-    if resp.status_code == 404:
-        raise RuntimeError(
-            "OpenRouter returned 404 for the embedding model. "
-            "Go to openrouter.ai → Settings → Privacy and allow providers "
-            "to train on prompts, or switch to a paid embedding model."
-        )
-    resp.raise_for_status()
+    return np.vstack(all_vecs)
 
-    data = resp.json()["data"]
-    # data is a list of {"index": i, "embedding": [...]} objects
-    # Sort by index to guarantee order matches input
-    data.sort(key=lambda x: x["index"])
-    vectors = np.array([d["embedding"] for d in data], dtype=np.float32)
 
-    # L2-normalise for IndexFlatIP (inner product == cosine similarity when normalised)
-    norms = np.linalg.norm(vectors, axis=1, keepdims=True)
-    norms = np.where(norms == 0, 1.0, norms)   # avoid divide-by-zero
-    return vectors / norms
+def _cache_path(chunks: list[dict]) -> Path:
+    """
+    Derive a cache file path from a fingerprint of the chunk texts.
+    If the PDF changes (different chunks), the fingerprint changes and
+    the cache is ignored.
+    """
+    # Hash the concatenated chunk texts — fast and stable
+    fingerprint = hashlib.md5(
+        "".join(c["text"] for c in chunks).encode()
+    ).hexdigest()[:12]
+    cache_dir = Path("data/.cache")
+    cache_dir.mkdir(exist_ok=True)
+    return cache_dir / f"embeddings_{fingerprint}.npy"
 
 
 class HybridRetriever:
     """
-    Indexes a list of chunk dicts and retrieves the top-k most relevant
-    chunks for a query using BM25 + dense embeddings fused with RRF.
+    Indexes chunk dicts and retrieves top-k by BM25 + dense RRF fusion.
 
-    Usage:
-        from ingestion.datasheet_parser import parse_datasheet
-        from rag.hybrid_retriever import HybridRetriever
-
-        chunks = parse_datasheet("data/equipment_datasheets.pdf")
-        retriever = HybridRetriever(chunks)
-        results = retriever.retrieve("E-101A temperature loop 401", k=3)
+    On first use: calls OpenRouter to embed all chunks, caches to disk.
+    On subsequent uses: loads cached vectors from disk (instant, no API call).
     """
 
     def __init__(self, chunks: list[dict]) -> None:
-        """
-        Build BM25 and FAISS indexes from chunks.
-        Makes one batch embedding API call for all chunk texts.
-
-        Args:
-            chunks: List of dicts with at minimum a "text" key.
-                    Produced by ingestion.datasheet_parser.parse_datasheet().
-        """
+        """Build BM25 and FAISS indexes from chunks."""
         self.chunks = chunks
         texts = [c["text"] for c in chunks]
 
-        # ── BM25 index ───────────────────────────────────────────────────
-        # Lowercase + whitespace tokenisation is sufficient for engineering
-        # identifiers. Stemming would corrupt "E-101A" → don't use it.
-        tokenised = [t.lower().split() for t in texts]
-        self.bm25 = BM25Okapi(tokenised)
+        # ── BM25 index ───────────────────────────────────────────────
+        tokenised  = [t.lower().split() for t in texts]
+        self.bm25  = BM25Okapi(tokenised)
 
-        # ── FAISS index ──────────────────────────────────────────────────
-        # IndexFlatIP: exact inner product search (cosine after normalisation).
-        # For 30 chunks, brute-force is faster than any approximate index.
-        print(f"[retriever] Embedding {len(texts)} chunks via OpenRouter...")
-        embeddings = _embed(texts)
+        # ── FAISS index — load from cache or embed ───────────────────
+        cache = _cache_path(chunks)
+
+        if cache.exists():
+            print(f"[retriever] Loading cached embeddings from {cache}")
+            embeddings = np.load(str(cache))
+        else:
+            print(f"[retriever] No cache found — embedding {len(texts)} chunks "
+                  f"in batches of {EMBED_BATCH_SIZE}...")
+            embeddings = _embed(texts)
+            np.save(str(cache), embeddings)
+            print(f"[retriever] Embeddings cached to {cache}")
+
         self.index = faiss.IndexFlatIP(_EMBED_DIM)
         self.index.add(embeddings)
-        print(f"[retriever] Index built — {self.index.ntotal} vectors, dim={_EMBED_DIM}")
+        print(f"[retriever] Index ready — {self.index.ntotal} vectors, dim={_EMBED_DIM}")
 
     def retrieve(self, query: str, k: int = 5) -> list[dict]:
-        """
-        Return the top-k chunks most relevant to query, using RRF fusion.
-
-        Args:
-            query: Free-text query. For tag lookups, build it as:
-                   f"{equipment_hint} {loop_number} {variable} instrument loop"
-                   e.g. "E-101A 401 temperature instrument loop"
-            k:     Number of results to return.
-
-        Returns:
-            List of dicts: [{"chunk": {...}, "rrf_score": float}, ...]
-            Sorted by rrf_score descending (best match first).
-        """
+        """Return top-k chunks by RRF fusion of BM25 and dense rankings."""
         n = len(self.chunks)
         if n == 0:
             return []
 
-        # ── BM25 ranking ─────────────────────────────────────────────────
+        # BM25 ranking
         bm25_scores = self.bm25.get_scores(query.lower().split())
-        # argsort ascending → reverse for descending rank
-        bm25_ranks = np.argsort(bm25_scores)[::-1]
+        bm25_ranks  = np.argsort(bm25_scores)[::-1]
 
-        # ── Dense ranking ─────────────────────────────────────────────────
-        q_emb = _embed([query])    # shape (1, _EMBED_DIM)
-        # Search all n chunks — we need full ranking for RRF, not just top-k
+        # Dense ranking — embed query (single string, no caching needed)
+        q_emb = _embed_batch([query])    # shape (1, _EMBED_DIM)
         _, dense_indices = self.index.search(q_emb, n)
-        dense_ranks = dense_indices[0]   # shape (n,)
+        dense_ranks = dense_indices[0]
 
-        # ── RRF fusion ───────────────────────────────────────────────────
-        # Score each chunk as sum of 1/(rrf_k + rank + 1) from both lists.
-        # rank is 0-indexed so rank=0 is the best.
+        # RRF fusion
         scores: dict[int, float] = {}
         for rank, idx in enumerate(bm25_ranks):
             scores[int(idx)] = scores.get(int(idx), 0.0) + 1.0 / (_RRF_K + rank + 1)
@@ -160,19 +187,7 @@ class HybridRetriever:
 
 def build_query(equipment_hint: str = "", loop_number: str = "",
                 variable: str = "", extra: str = "") -> str:
-    """
-    Construct a retrieval query for a PI tag lookup.
-    Always include the equipment ID explicitly — this is what makes BM25
-    distinguish E-101A from E-101B.
-
-    Args:
-        equipment_hint: e.g. "E-101A" (from tag metadata or instrument index)
-        loop_number:    e.g. "401"
-        variable:       e.g. "temperature"
-        extra:          any additional terms
-
-    Returns:
-        e.g. "E-101A 401 temperature instrument loop"
-    """
-    parts = [p for p in [equipment_hint, loop_number, variable, "instrument loop", extra] if p]
+    """Construct a retrieval query for a PI tag lookup."""
+    parts = [p for p in [equipment_hint, loop_number, variable,
+                         "instrument loop", extra] if p]
     return " ".join(parts)

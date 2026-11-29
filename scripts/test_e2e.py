@@ -1,6 +1,4 @@
 """
-scripts/test_e2e.py
-
 End-to-end pipeline test — Phase 3B exit gate (Task 9).
 
 Runs 5 tags through the full compiled LangGraph graph:
@@ -173,9 +171,9 @@ def _check(cond: bool, msg: str) -> bool:
 # ── Main test runner ──────────────────────────────────────────────────────────
 
 async def run_e2e() -> None:
-    print("=" * 65)
-    print("Phase 3B — End-to-End Pipeline Test (5 tags)")
-    print("=" * 65)
+    # print("=" * 65)
+    # print("Phase 3B — End-to-End Pipeline Test (5 tags)")
+    # print("=" * 65)
 
     # ── Setup ─────────────────────────────────────────────────────────────
     print("\nSetting up shared resources...")
@@ -320,14 +318,14 @@ async def run_e2e() -> None:
     await writer.close()
 
     # ── Summary ───────────────────────────────────────────────────────────
-    print("=" * 65)
-    if all_passed:
-        print("ALL PHASE 3B CHECKS PASSED ✅")
-        print("Commit: git commit -m 'feat: LangGraph pipeline with HITL interrupt/resume'")
-    else:
-        print("ONE OR MORE CHECKS FAILED ✗")
-        print("Debug guide at the bottom of phase3B_graph_hitl.md")
-    print("=" * 65)
+    # print("=" * 65)
+    # if all_passed:
+        # print("ALL PHASE 3B CHECKS PASSED ✅")
+        # print("Commit: git commit -m 'feat: LangGraph pipeline with HITL interrupt/resume'")
+    # else:
+    #     print("ONE OR MORE CHECKS FAILED ✗")
+    #     print("Debug guide at the bottom of phase3B_graph_hitl.md")
+    # print("=" * 65)
 
     if not all_passed:
         sys.exit(1)

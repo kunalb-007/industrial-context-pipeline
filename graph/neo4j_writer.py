@@ -1,6 +1,4 @@
 """
-graph/neo4j_writer.py
-
 Async Neo4j writer for the Industrial Context Pipeline.
 Writes tag-to-equipment mappings to Neo4j AuraDB using idempotent MERGE queries.
 
@@ -48,11 +46,6 @@ load_dotenv()
 
 
 # ── Cypher queries ────────────────────────────────────────────────────────────
-# MERGE on the unique key for each node type.
-# SET on CREATE: sets created_at once.
-# SET (unconditional): updates mutable fields on every run.
-# This is idempotent: re-running with same inputs updates timestamps only.
-
 _MERGE_MAPPING = """\
 
 MERGE (t:HistorianTag {name: $tag_name})

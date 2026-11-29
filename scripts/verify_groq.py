@@ -1,4 +1,3 @@
-# scripts/verify_groq.py
 from config import GROQ_MODEL
 from groq import Groq
 import os
