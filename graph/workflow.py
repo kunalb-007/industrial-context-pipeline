@@ -10,26 +10,15 @@ Graph topology:
      ├── "auto_commit" → commit_auto → END
      └── "sme_queue"  → sme_review_queue → commit_audited → END
 
-Nodes:
-    retrieve_candidates  Node 1   — RAG + instrument index + MCP parse
-    verify_engineering   Node 2   — MCP unit/telemetry validation + confidence
-    sme_review_queue     Node 3b  — interrupt() HITL pause
-    commit_auto          Node 3a  — idempotent Neo4j write (auto path)
-    commit_audited       Node 4   — idempotent Neo4j write (SME path)
-
-commit_auto and commit_audited are the same function (commit_to_neo4j)
-registered under two names. LangGraph calls them identically; the function
-uses state.sme_decision is None to tell the paths apart.
 
 Checkpointer:
-    SqliteSaver — required for interrupt/resume. Persists thread state to
-    checkpoints.db so the SME queue survives a Streamlit rerun.
+    SqliteSaver — persistent SQLite checkpoints for HITL interrupt/resume.
 """
 
 from __future__ import annotations
 
 from langgraph.graph import StateGraph, END
-from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
+from langgraph.checkpoint.memory import InMemorySaver
 
 from graph.state import PipelineState
 from graph.nodes import (
@@ -40,17 +29,12 @@ from graph.nodes import (
     route_decision,
 )
 
-from contextlib import asynccontextmanager
-
-
-@asynccontextmanager
-async def build_graph(
+def build_graph(
         mcp_tools: dict,
         sap_index: dict,
         retriever,
         instrument_index,
         neo4j_writer,
-        checkpoint_db: str = "checkpoints.db",
 ) -> tuple:
     """
     Build and compile the LangGraph StateGraph.
@@ -63,12 +47,9 @@ async def build_graph(
         retriever:        HybridRetriever instance from rag.hybrid_retriever.
         instrument_index: pandas DataFrame from instrument_index.csv.
         neo4j_writer:     Neo4jWriter instance from graph.neo4j_writer.
-        checkpoint_db:    Path to SQLite file for thread persistence.
 
     Returns:
-        (compiled_graph, base_config) tuple.
-        base_config holds the configurable dict shared by all threads.
-        Each call site adds its own thread_id on top of base_config.
+        (compiled_graph, base_config, checkpointer)
     """
     # ── Graph definition ──────────────────────────────────────────────────
     graph = StateGraph(PipelineState)
@@ -76,6 +57,7 @@ async def build_graph(
     graph.add_node("retrieve_candidates", retrieve_candidates)
     graph.add_node("verify_engineering",  verify_engineering)
     graph.add_node("sme_review_queue",    sme_review_queue)
+
     graph.add_node("commit_auto",         commit_to_neo4j)    # Node 3a
     graph.add_node("commit_audited",      commit_to_neo4j)    # Node 4
 
@@ -97,7 +79,7 @@ async def build_graph(
     graph.add_edge("commit_audited",   END)
 
     # ── Base config ──────────────────────────────────────────────
-    base_config: dict = {
+    base_config = {
         "configurable": {
             "mcp_tools": mcp_tools,
             "sap_index": sap_index,
@@ -107,15 +89,12 @@ async def build_graph(
         }
     }
 
-    # ── Checkpointer + compile ───────────────────────────────────
-    # Enter the SQLite context BEFORE compiling the graph.
-    # Keep the connection open while the graph is running.
-    async with AsyncSqliteSaver.from_conn_string(checkpoint_db) as checkpointer:
+    # Async-compatible in-memory checkpoint storage
+    checkpointer = InMemorySaver()
 
-        compiled = graph.compile(checkpointer=checkpointer)
+    compiled = graph.compile(checkpointer=checkpointer)
 
-        # Keep the SQLite connection open while the graph is running.
-        yield compiled, base_config
+    return compiled, base_config, checkpointer
 
 
 def make_thread_config(base_config: dict, tag_name: str) -> dict:

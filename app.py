@@ -21,6 +21,7 @@ Run:
 from __future__ import annotations
 
 import asyncio
+import threading
 import json
 from pathlib import Path
 
@@ -57,6 +58,55 @@ CHECKPOINT_DB     = "checkpoints.db"
 
 CONFIDENCE_THRESHOLD = 0.85
 
+class AsyncRuntime:
+    """
+    Maintains one asyncio event loop for the lifetime
+    of the Streamlit application.
+
+    All async resources and graph operations must use
+    this same loop.
+    """
+
+    def __init__(self):
+        self.loop = asyncio.new_event_loop()
+        self._ready = threading.Event()
+
+        self.thread = threading.Thread(
+            target=self._run_loop,
+            name="pipeline-async-runtime",
+            daemon=True,
+        )
+
+        self.thread.start()
+
+        if not self._ready.wait(timeout=10):
+            raise RuntimeError(
+                "Failed to start persistent asyncio event loop"
+            )
+
+    def _run_loop(self):
+        asyncio.set_event_loop(self.loop)
+        self._ready.set()
+        self.loop.run_forever()
+
+    def run(self, coroutine):
+        """
+        Submit a coroutine to the persistent event loop
+        and synchronously return its result.
+        """
+
+        future = asyncio.run_coroutine_threadsafe(
+            coroutine,
+            self.loop,
+        )
+
+        return future.result()
+
+
+@st.cache_resource
+def _get_async_runtime():
+    return AsyncRuntime()
+
 
 # ── Cached resource initialisation ───────────────────────────────────────────
 # Every object below is expensive (network call, file I/O, model load).
@@ -65,8 +115,7 @@ CONFIDENCE_THRESHOLD = 0.85
 
 @st.cache_resource
 def _get_tools_sync():
-    """Async get_tools() run once at startup."""
-    return asyncio.run(get_tools())
+    return _get_async_runtime().run(get_tools())
 
 
 @st.cache_resource
@@ -87,9 +136,15 @@ def _get_retriever():
 
 @st.cache_resource
 def _get_neo4j_writer():
-    writer = Neo4jWriter()
-    asyncio.run(writer.setup_schema())
-    return writer
+
+    async def create_writer():
+        writer = Neo4jWriter()
+
+        await writer.setup_schema()
+
+        return writer
+
+    return _get_async_runtime().run(create_writer())
 
 
 @st.cache_resource
@@ -112,7 +167,6 @@ def _get_graph_and_config():
         retriever=retriever,
         instrument_index=inst_index,
         neo4j_writer=writer,
-        checkpoint_db=CHECKPOINT_DB,
     )
 
 
@@ -174,39 +228,38 @@ def _get_final_state(events: list) -> dict | None:
     return last
 
 
-async def _run_tag(tag: dict, compiled, base_config, checkpointer) -> dict:
+
+async def _run_tag(tag: dict, compiled, base_config) -> dict:
     """
     Run one tag through the pipeline.
-
-    Returns a result dict:
-        {
-            "tag_name":       str,
-            "interrupted":    bool,
-            "interrupt_payload": dict | None,
-            "final_state":    dict | None,
-            "thread_id":      str,
-        }
+    Uses the checkpointer already attached to compiled graph.
     """
-    thread_config = make_thread_config(base_config, tag["tag_name"])
+
+    thread_config = make_thread_config(
+        base_config,
+        tag["tag_name"],
+    )
+
     initial_state = _build_initial_state(tag)
 
-    events: list = []
-    async with checkpointer:
-        async for event in compiled.astream(
-                initial_state, thread_config, stream_mode="values"
-        ):
-            events.append(event)
+    events = []
+
+    async for event in compiled.astream(
+            initial_state,
+            thread_config,
+            stream_mode="values",
+    ):
+        events.append(event)
 
     interrupt_payload = _extract_interrupt_payload(events)
-    final_state       = _get_final_state(events)
-    interrupted       = interrupt_payload is not None
+    final_state = _get_final_state(events)
 
     return {
-        "tag_name":          tag["tag_name"],
-        "interrupted":       interrupted,
+        "tag_name": tag["tag_name"],
+        "interrupted": interrupt_payload is not None,
         "interrupt_payload": interrupt_payload,
-        "final_state":       final_state,
-        "thread_id":         thread_config["configurable"]["thread_id"],
+        "final_state": final_state,
+        "thread_id": thread_config["configurable"]["thread_id"],
     }
 
 
@@ -217,7 +270,6 @@ async def _resume_tag(
         notes: str,
         compiled,
         base_config,
-        checkpointer,
 ) -> dict | None:
     """
     Resume an interrupted tag with the SME decision.
@@ -231,13 +283,13 @@ async def _resume_tag(
     }
 
     events: list = []
-    async with checkpointer:
-        async for event in compiled.astream(
-                Command(resume=resume_payload),
-                thread_config,
-                stream_mode="values",
-        ):
-            events.append(event)
+
+    async for event in compiled.astream(
+            Command(resume=resume_payload),
+            thread_config,
+            stream_mode="values",
+    ):
+        events.append(event)
 
     return _get_final_state(events)
 
@@ -307,7 +359,9 @@ def render_tab1():
                 )
 
             # Run tag synchronously (no parallelism — SQLite checkpointer)
-            result = asyncio.run(_run_tag(tag, compiled, base_config, checkpointer))
+            result = _get_async_runtime().run(
+                _run_tag(tag, compiled, base_config)
+            )
 
             line = _format_log_line(result)
             st.session_state["log_lines"].append(line)
@@ -598,15 +652,16 @@ def _process_sme_decision(
     Called by all three SME action buttons.
     """
     with st.spinner(f"Processing {decision} for {tag_name}..."):
-        final_state = asyncio.run(_resume_tag(
-            tag_name=tag_name,
-            decision=decision,
-            override_equipment_id=override_equipment_id,
-            notes=notes,
-            compiled=compiled,
-            base_config=base_config,
-            checkpointer=checkpointer,
-        ))
+        final_state = _get_async_runtime().run(
+            _resume_tag(
+                tag_name=tag_name,
+                decision=decision,
+                override_equipment_id=override_equipment_id,
+                notes=notes,
+                compiled=compiled,
+                base_config=base_config,
+            )
+        )
 
     # Update session state
     del st.session_state["pending_sme"][tag_name]
