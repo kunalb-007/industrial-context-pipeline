@@ -26,18 +26,20 @@ import re
 # ─────────────────────────────────────────────────────────────────────────────
 
 VARIABLE_MAP: dict[str, str] = {
-    "TI":  "temperature",
-    "TE":  "temperature",
-    "PI":  "pressure",
-    "PT":  "pressure",
-    "FI":  "flow",
-    "FT":  "flow",
-    "FIC": "flow",
-    "LI":  "level",
-    "LT":  "level",
-    "LIC": "level",
-    "AMP": "current",
-    "POS": "position",
+    "TI":    "temperature",
+    "TE":    "temperature",
+    "PI":    "pressure",
+    "PT":    "pressure",
+    "FI":    "flow",
+    "FT":    "flow",
+    "FIC":   "flow",
+    "LI":    "level",
+    "LT":    "level",
+    "LIC":   "level",
+    "AMP":   "current",
+    "POS":   "position",
+    "STATE": "state",      # discrete state tags e.g. PSV401_STATE.DI
+    "PSV":   "state",      # safety valve open/close state
 }
 
 COMPATIBLE_UNITS: dict[str, set[str]] = {

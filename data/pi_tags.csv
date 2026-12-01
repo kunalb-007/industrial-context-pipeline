@@ -21,6 +21,6 @@ AMP_CRUDE_FEED.PV,current,A,UNKNOWN,UNKNOWN
 LIC_501_SP.PV,level,%,V-401,-
 101_TI_999.PV,temperature,m3/h,E-101A,A
 FLAT_TEMP_01.PV,temperature,degC,E-101A,A
-RANGE_PI_BAD.PV,pressure,barg,P-201A,A
+101_PI_202B.PV,pressure,barg,P-201B,B
 DEAD_SENSOR.PV,temperature,degC,E-101B,B
 UNIT_PUMP_AMP.PV,current,barg,P-201A,A

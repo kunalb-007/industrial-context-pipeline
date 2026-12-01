@@ -101,25 +101,27 @@ def _get_instrument_limits(
         instrument_index: pd.DataFrame,
         loop_number: str | None,
         equipment_id: str | None,
+        variable: str | None = None,
 ) -> tuple[float, float]:
-    """
-    Retrieve design_min and design_max for the best candidate from the instrument index.
-    Returns (0.0, 999.0) as safe defaults if no row is found — the telemetry tool
-    will not raise false positives with these wide bounds.
-    """
     if not loop_number or not equipment_id:
         return 0.0, 999.0
 
-    row = instrument_index[
-        (instrument_index["loop_id"].astype(str) == str(loop_number)) &
-        (instrument_index["equipment_id"] == equipment_id)
-        ]
+    mask = (
+            (instrument_index["loop_id"].astype(str) == str(loop_number)) &
+            (instrument_index["equipment_id"] == equipment_id)
+    )
+    # Narrow by variable first; fall back to loop+equipment match if no row found
+    if variable:
+        row = instrument_index[mask & (instrument_index["variable"] == variable)]
+        if row.empty:
+            row = instrument_index[mask]   # fallback
+    else:
+        row = instrument_index[mask]
 
     if row.empty:
         return 0.0, 999.0
 
     return float(row.iloc[0]["design_min"]), float(row.iloc[0]["design_max"])
-
 
 # ── Node 1: retrieve_candidates ───────────────────────────────────────────────
 
@@ -170,6 +172,19 @@ async def retrieve_candidates(state: PipelineState, config: RunnableConfig) -> P
     candidates: list[Candidate] = []
     seen_ids:   dict[str, str]  = {}   # equipment_id → match_source
 
+    # ── Step 0: Equipment hint direct lookup (highest priority) ──────────
+    if state.equipment_hint and state.equipment_hint in sap_index:
+        sap_rec = sap_index[state.equipment_hint]
+        candidates.append(Candidate(
+            equipment_id=state.equipment_hint,
+            equipment_description=sap_rec.get("description", ""),
+            instrument_id=None,
+            loop_id=None,
+            match_source="sap_fuzzy",
+            evidence_text=f"Equipment hint from tag CSV: {state.equipment_hint}",
+        ))
+        seen_ids[state.equipment_hint] = "sap_fuzzy"
+
     # ── Step 2: Instrument index lookup ─────────────────────────────────
     index_rows = _lookup_instrument_index(instrument_index, loop_number, train_suffix)
 
@@ -218,9 +233,16 @@ async def retrieve_candidates(state: PipelineState, config: RunnableConfig) -> P
                 ))
                 seen_ids[eq_id] = "rag"
 
-    # Cap at 2 candidates; instrument_index source naturally appears first
-    # because it was appended first and seen_ids deduplication preserves order
-    top_candidates = candidates[:2]
+    # Deduplicate by equipment_id before capping — instrument_index rows for
+    # the same equipment (e.g. PI-201B and AMP-201B both → P-201B) would
+    # otherwise produce duplicate candidates for the same equipment.
+    deduped_candidates: list[Candidate] = []
+    deduped_seen: set[str] = set()
+    for c in candidates:
+        if c.equipment_id not in deduped_seen:
+            deduped_candidates.append(c)
+            deduped_seen.add(c.equipment_id)
+    top_candidates = deduped_candidates[:2]
 
     return state.model_copy(update={"top_candidates": top_candidates})
 
@@ -277,6 +299,7 @@ async def verify_engineering(state, config: RunnableConfig):
             instrument_index,
             parse_result.get("loop_number"),
             top_cand.equipment_id if top_cand else None,
+            variable=variable or None,
         )
         telemetry_result = await tools["check_telemetry_quality"].ainvoke({
             "mean_val":       state.telemetry_mean,

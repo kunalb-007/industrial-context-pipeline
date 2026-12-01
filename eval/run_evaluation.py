@@ -60,121 +60,119 @@ async def run_all_tags() -> list[dict]:
     results: list[dict] = []
 
     try:
-        async with build_graph(
+        compiled, base_config, checkpointer = build_graph(
                 mcp_tools=tools,
                 sap_index=sap_index,
                 retriever=retriever,
                 instrument_index=inst_index,
                 neo4j_writer=writer,
-                checkpoint_db=CHECKPOINT_DB,
-        ) as (compiled, base_config):
+        )
 
-            for tag in tags:
-                tag_name = tag["tag_name"]
-                thread_config = make_thread_config(
-                    base_config, f"eval_{tag_name}"
-                )
+        for tag in tags:
+            tag_name = tag["tag_name"]
+            thread_config = make_thread_config(
+                base_config, f"eval_{tag_name}"
+            )
 
-                initial_state = PipelineState(
-                    tag_name=tag_name,
-                    tag_unit=tag["unit"],
-                    equipment_hint=(
-                        tag["equipment_hint"]
-                        if tag["equipment_hint"] != "UNKNOWN"
-                        else ""
-                    ),
-                    telemetry_mean=tag["mean"],
-                    telemetry_std=tag["std"],
-                    telemetry_min=tag["min"],
-                    telemetry_max=tag["max"],
-                )
+            initial_state = PipelineState(
+                tag_name=tag_name,
+                tag_unit=tag["unit"],
+                equipment_hint=(
+                    tag["equipment_hint"]
+                    if tag["equipment_hint"] != "UNKNOWN"
+                    else ""
+                ),
+                telemetry_mean=tag["mean"],
+                telemetry_std=tag["std"],
+                telemetry_min=tag["min"],
+                telemetry_max=tag["max"],
+            )
 
-                events: list = []
+            events: list = []
 
-                async for event in compiled.astream(
-                        initial_state,
-                        thread_config,
-                        stream_mode="values",
-                ):
-                    events.append(event)
+            async for event in compiled.astream(
+                    initial_state,
+                    thread_config,
+                    stream_mode="values",
+            ):
+                events.append(event)
 
-                # Detect interrupt
-                interrupted = False
-                interrupt_payload = None
-                final_state_dict = None
+            # Detect interrupt
+            interrupted = False
+            interrupt_payload = None
+            final_state_dict = None
 
-                for event in events:
-                    if isinstance(event, dict) and "__interrupt__" in event:
-                        interrupted = True
-                        raw = event["__interrupt__"]
+            for event in events:
+                if isinstance(event, dict) and "__interrupt__" in event:
+                    interrupted = True
+                    raw = event["__interrupt__"]
 
-                        if isinstance(raw, (list, tuple)) and raw:
-                            interrupt_payload = (
-                                raw[0].value
-                                if hasattr(raw[0], "value")
-                                else raw[0]
-                            )
-                        else:
-                            interrupt_payload = raw
-
-                    elif isinstance(event, dict):
-                        final_state_dict = event
-
-                # Collect result
-                result: dict = {
-                    "tag_name": tag_name,
-                    "interrupted": interrupted,
-                    "route": "sme" if interrupted else "auto",
-                    "flags": [],
-                    "top_candidates": [],
-                    "auto_equipment_id": None,
-                    "confidence": 0.0,
-                }
-
-                if interrupted and interrupt_payload:
-                    result["flags"] = interrupt_payload.get(
-                        "violation_flags", []
-                    )
-                    result["top_candidates"] = interrupt_payload.get(
-                        "top_candidates", []
-                    )
-                    result["confidence"] = interrupt_payload.get(
-                        "confidence", 0.0
-                    )
-
-                elif final_state_dict:
-                    result["flags"] = final_state_dict.get(
-                        "violation_flags", []
-                    )
-                    result["confidence"] = final_state_dict.get(
-                        "confidence", 0.0
-                    )
-
-                    # Extract auto-committed equipment ID
-                    candidates = final_state_dict.get("top_candidates", [])
-
-                    if candidates:
-                        first = candidates[0]
-                        result["auto_equipment_id"] = (
-                            first.get("equipment_id")
-                            if isinstance(first, dict)
-                            else getattr(first, "equipment_id", None)
+                    if isinstance(raw, (list, tuple)) and raw:
+                        interrupt_payload = (
+                            raw[0].value
+                            if hasattr(raw[0], "value")
+                            else raw[0]
                         )
+                    else:
+                        interrupt_payload = raw
 
-                    result["top_candidates"] = candidates
+                elif isinstance(event, dict):
+                    final_state_dict = event
 
-                results.append(result)
+            # Collect result
+            result: dict = {
+                "tag_name": tag_name,
+                "interrupted": interrupted,
+                "route": "sme" if interrupted else "auto",
+                "flags": [],
+                "top_candidates": [],
+                "auto_equipment_id": None,
+                "confidence": 0.0,
+            }
 
-                status = (
-                    "INTERRUPTED"
-                    if interrupted
-                    else f"AUTO conf={result['confidence']:.2f}"
+            if interrupted and interrupt_payload:
+                result["flags"] = interrupt_payload.get(
+                    "violation_flags", []
+                )
+                result["top_candidates"] = interrupt_payload.get(
+                    "top_candidates", []
+                )
+                result["confidence"] = interrupt_payload.get(
+                    "confidence", 0.0
                 )
 
-                print(
-                    f"  {tag_name:<28} {status}  "
-                    f"flags={result['flags']}"
+            elif final_state_dict:
+                result["flags"] = final_state_dict.get(
+                    "violation_flags", []
                 )
+                result["confidence"] = final_state_dict.get(
+                    "confidence", 0.0
+                )
+
+                candidates = final_state_dict.get("top_candidates", [])
+
+                if candidates:
+                    first = candidates[0]
+                    result["auto_equipment_id"] = (
+                        first.get("equipment_id")
+                        if isinstance(first, dict)
+                        else getattr(first, "equipment_id", None)
+                    )
+
+                result["top_candidates"] = candidates
+
+            results.append(result)
+
+            status = (
+                "INTERRUPTED"
+                if interrupted
+                else f"AUTO conf={result['confidence']:.2f}"
+            )
+
+            print(
+                f"  {tag_name:<28} {status}  "
+                f"flags={result['flags']}"
+            )
 
     finally:
         await writer.close()
