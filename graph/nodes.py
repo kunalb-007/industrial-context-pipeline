@@ -76,23 +76,40 @@ def _lookup_instrument_index(
         instrument_index: pd.DataFrame,
         loop_number: str | None,
         train_suffix: str | None,
+        variable: str | None = None,
 ) -> pd.DataFrame:
     """
-    Filter the instrument index by loop_id and optionally by equipment train suffix.
-    Returns a (possibly empty) DataFrame of matching rows.
+    Filter the instrument index by loop_id, optionally by train suffix,
+    and optionally by variable.
+
+    Priority:
+      1. loop + train + variable  (most specific)
+      2. loop + train             (fallback when variable yields no rows)
+      3. loop only                (fallback when no train suffix)
+
+    Variable filtering prevents wrong-variable instruments on shared loops
+    from crowding out the correct instrument before the candidate cap.
+    Example: loop 401 has TE-401A/B (temperature) AND STATE-401 (state).
+    Without variable filtering, a state tag would get temperature candidates.
     """
     if not loop_number:
         return pd.DataFrame()
 
-    # loop_id is stored as int in the CSV; compare as string for safety
-    matches = instrument_index[
-        instrument_index["loop_id"].astype(str) == str(loop_number)
-        ]
+    mask_loop = instrument_index["loop_id"].astype(str) == str(loop_number)
+    matches = instrument_index[mask_loop]
 
     if train_suffix and not matches.empty:
-        matches = matches[
-            matches["equipment_id"].str.endswith(train_suffix)
-        ]
+        train_filtered = matches[matches["equipment_id"].str.endswith(train_suffix)]
+        # Only apply train filter if it produces results
+        if not train_filtered.empty:
+            matches = train_filtered
+
+    if variable and not matches.empty:
+        var_filtered = matches[matches["variable"] == variable]
+        # Only apply variable filter if it produces results (fallback preserves
+        # position/state tags whose loop has no matching variable row)
+        if not var_filtered.empty:
+            matches = var_filtered
 
     return matches
 
@@ -172,26 +189,15 @@ async def retrieve_candidates(state: PipelineState, config: RunnableConfig) -> P
     candidates: list[Candidate] = []
     seen_ids:   dict[str, str]  = {}   # equipment_id → match_source
 
-    # ── Step 0: Equipment hint direct lookup (highest priority) ──────────
-    if state.equipment_hint and state.equipment_hint in sap_index:
-        sap_rec = sap_index[state.equipment_hint]
-        candidates.append(Candidate(
-            equipment_id=state.equipment_hint,
-            equipment_description=sap_rec.get("description", ""),
-            instrument_id=None,
-            loop_id=None,
-            match_source="sap_fuzzy",
-            evidence_text=f"Equipment hint from tag CSV: {state.equipment_hint}",
-        ))
-        seen_ids[state.equipment_hint] = "sap_fuzzy"
-
-    # ── Step 2: Instrument index lookup ─────────────────────────────────
-    index_rows = _lookup_instrument_index(instrument_index, loop_number, train_suffix)
+    # ── Step 2: Instrument index lookup (HIGHEST PRIORITY — run first) ──
+    index_rows = _lookup_instrument_index(
+        instrument_index, loop_number, train_suffix, variable=variable or None
+    )
 
     for _, row in index_rows.iterrows():
         eq_id = row["equipment_id"]
         if eq_id not in sap_index:
-            continue   # instrument index references an unknown SAP ID — skip
+            continue
 
         sap_rec = sap_index[eq_id]
         candidates.append(Candidate(
@@ -208,7 +214,6 @@ async def retrieve_candidates(state: PipelineState, config: RunnableConfig) -> P
         seen_ids[eq_id] = "instrument_index"
 
     # ── Step 3: Hybrid RAG over datasheet PDF ───────────────────────────
-    # Build query — always include equipment_hint explicitly for BM25 exact match
     equipment_hint = state.equipment_hint or ""
     query_parts = [p for p in [equipment_hint, loop_number, variable, "instrument loop"] if p]
     query = " ".join(query_parts)
@@ -219,8 +224,6 @@ async def retrieve_candidates(state: PipelineState, config: RunnableConfig) -> P
             chunk_text = r["chunk"]["text"]
             for eq_id in _extract_equipment_ids(chunk_text, sap_index):
                 if eq_id in seen_ids:
-                    # Already found via instrument index — don't add duplicate,
-                    # but keep the instrument_index candidate (higher priority)
                     continue
                 sap_rec = sap_index[eq_id]
                 candidates.append(Candidate(
@@ -233,9 +236,24 @@ async def retrieve_candidates(state: PipelineState, config: RunnableConfig) -> P
                 ))
                 seen_ids[eq_id] = "rag"
 
-    # Deduplicate by equipment_id before capping — instrument_index rows for
-    # the same equipment (e.g. PI-201B and AMP-201B both → P-201B) would
-    # otherwise produce duplicate candidates for the same equipment.
+    # ── Step 0: Equipment hint fallback (LOWEST PRIORITY — only if no match yet) ──
+    # sap_fuzzy is a last-resort supplement, never displacing instrument_index or rag.
+    if state.equipment_hint and state.equipment_hint in sap_index:
+        if state.equipment_hint not in seen_ids:   # only add if not already found
+            sap_rec = sap_index[state.equipment_hint]
+            candidates.append(Candidate(
+                equipment_id=state.equipment_hint,
+                equipment_description=sap_rec.get("description", ""),
+                instrument_id=None,
+                loop_id=None,
+                match_source="sap_fuzzy",
+                evidence_text=f"Equipment hint from tag CSV: {state.equipment_hint}",
+            ))
+            seen_ids[state.equipment_hint] = "sap_fuzzy"
+
+    # Deduplicate by equipment_id before capping.
+    # instrument_index rows for the same equipment (e.g. PI-201B and AMP-201B
+    # both → P-201B) are already collapsed by seen_ids above.
     deduped_candidates: list[Candidate] = []
     deduped_seen: set[str] = set()
     for c in candidates:

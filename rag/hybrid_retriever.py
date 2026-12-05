@@ -16,7 +16,6 @@ import os
 import time
 from pathlib import Path
 
-import faiss
 import numpy as np
 import requests
 from rank_bm25 import BM25Okapi
@@ -139,7 +138,7 @@ class HybridRetriever:
         tokenised  = [t.lower().split() for t in texts]
         self.bm25  = BM25Okapi(tokenised)
 
-        # ── FAISS index — load from cache or embed ───────────────────
+        # ── Dense vector index — NumPy-based ──────────────────────────
         cache = _cache_path(chunks)
 
         if cache.exists():
@@ -152,9 +151,25 @@ class HybridRetriever:
             np.save(str(cache), embeddings)
             print(f"[retriever] Embeddings cached to {cache}")
 
-        self.index = faiss.IndexFlatIP(_EMBED_DIM)
-        self.index.add(embeddings)
-        print(f"[retriever] Index ready — {self.index.ntotal} vectors, dim={_EMBED_DIM}")
+        # Validate embedding dimensions
+        embeddings = np.asarray(embeddings, dtype=np.float32)
+
+        if embeddings.ndim != 2 or embeddings.shape != (len(texts), _EMBED_DIM):
+            raise ValueError(
+                f"Invalid embedding shape: {embeddings.shape}. "
+                f"Expected ({len(texts)}, {_EMBED_DIM})."
+            )
+
+        # Normalize vectors for cosine similarity using dot product
+        norms = np.linalg.norm(embeddings, axis=1, keepdims=True)
+        embeddings = embeddings / np.maximum(norms, 1e-12)
+
+        self.embeddings = np.ascontiguousarray(embeddings, dtype=np.float32)
+
+        print(
+            f"[retriever] NumPy vector index ready — "
+            f"{len(self.embeddings)} vectors, dim={self.embeddings.shape[1]}"
+        )
 
     def retrieve(self, query: str, k: int = 5) -> list[dict]:
         """Return top-k chunks by RRF fusion of BM25 and dense rankings."""
@@ -166,10 +181,14 @@ class HybridRetriever:
         bm25_scores = self.bm25.get_scores(query.lower().split())
         bm25_ranks  = np.argsort(bm25_scores)[::-1]
 
-        # Dense ranking — embed query (single string, no caching needed)
-        q_emb = _embed_batch([query])    # shape (1, _EMBED_DIM)
-        _, dense_indices = self.index.search(q_emb, n)
-        dense_ranks = dense_indices[0]
+        # Dense ranking — NumPy cosine similarity
+        q_emb = _embed_batch([query])[0]  # shape: (_EMBED_DIM,)
+
+        # Dot product of normalized vectors = cosine similarity
+        dense_scores = self.embeddings @ q_emb
+
+        # Rank all chunks by descending similarity
+        dense_ranks = np.argsort(dense_scores)[::-1]
 
         # RRF fusion
         scores: dict[int, float] = {}
